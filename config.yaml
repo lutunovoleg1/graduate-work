@@ -1,0 +1,40 @@
+system:
+  device: "cpu" # Смена на "cuda" для видеокарт Nvidia или "mps" для Mac
+
+ingestion:
+  chunk_size: 400
+  chunk_overlap: 40
+  max_atomic_length: 500
+
+embedding_model:
+  provider: "huggingface" # Варианты: huggingface, ollama
+  model_name: "sentence-transformers/all-MiniLM-L6-v2" # Быстрая модель для тестов
+
+vector_store:
+  type: "pgvector" # Сменяйте на: faiss, chroma, pgvector
+  persist_directory: "./data/chroma_db"
+  postgres:
+    host: "localhost"
+    port: 5432
+    user: "postgres"
+    password: "mysecretpassword"
+    dbname: "telegram_rag"
+    collection_name: "telegram_chunks"
+
+retrieval:
+  top_k_lexical: 5
+  top_k_dense: 5
+  top_k_hybrid: 6
+  top_k_rerank: 5
+  fusion_weight: 0.5
+  metadata_filter:
+    channel_name: null
+    author: null
+    date_from: null
+    date_to: null
+    has_media: null
+
+llm:
+  provider: "ollama"
+  model_name: "qwen2.5:3b" # Наш фаворит для CPU
+  temperature: 0.1
