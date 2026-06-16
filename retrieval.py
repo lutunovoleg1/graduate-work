@@ -1,6 +1,5 @@
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from langchain_core.documents import Document
-from langchain_ollama import ChatOllama
 
 
 class LexicalIndex:
@@ -8,21 +7,27 @@ class LexicalIndex:
         self.documents = documents
 
     def search(self, query: str, top_k: int = 5) -> List[Tuple[Document, float]]:
-        normalized_query = query.lower().strip()
+        tokens = [t for t in query.lower().split() if len(t) > 2]
         scores: List[Tuple[Document, float]] = []
 
         for doc in self.documents:
             text = doc.page_content.lower()
             score = 0.0
-            if normalized_query in text:
-                score += 2.0
+            for token in tokens:
+                if token in text:
+                    score += 1.0
             for entity in doc.metadata.get("entities", []):
-                if normalized_query in entity.get("text", "").lower():
-                    score += 1.5
-            if normalized_query in str(doc.metadata.get("channel_name", "")).lower():
-                score += 1.0
-            if normalized_query in str(doc.metadata.get("author", "")).lower():
-                score += 1.0
+                entity_text = entity.get("text", "").lower()
+                for token in tokens:
+                    if token in entity_text:
+                        score += 0.5
+            channel = str(doc.metadata.get("channel_name", "")).lower()
+            author = str(doc.metadata.get("author", "")).lower()
+            for token in tokens:
+                if token in channel:
+                    score += 0.3
+                if token in author:
+                    score += 0.3
             if score > 0:
                 scores.append((doc, score))
 
@@ -90,15 +95,16 @@ class HybridRetriever:
         scores: Dict[str, float] = {}
         docs: Dict[str, Document] = {}
 
-        for doc, score in lexical:
+        # RRF: score = 1/(K+rank) — не зависит от направления скора (дистанция vs similarity)
+        K_RRF = 60
+        for rank, (doc, _) in enumerate(lexical, 1):
             doc_id = self._get_doc_id(doc)
-            scores[doc_id] = scores.get(doc_id, 0.0) + score
+            scores[doc_id] = scores.get(doc_id, 0.0) + 1.0 / (K_RRF + rank)
             docs[doc_id] = doc
 
-        for doc, score in dense:
+        for rank, (doc, _) in enumerate(dense, 1):
             doc_id = self._get_doc_id(doc)
-            normalized_dense = 1.0 / (1.0 + score)
-            scores[doc_id] = scores.get(doc_id, 0.0) + normalized_dense * self.lambda_weight
+            scores[doc_id] = scores.get(doc_id, 0.0) + 1.0 / (K_RRF + rank)
             docs[doc_id] = doc
 
         ranked = sorted(scores.items(), key=lambda item: item[1], reverse=True)
@@ -110,10 +116,8 @@ class HybridRetriever:
 
 
 class Reranker:
-    def __init__(self, config: Dict):
-        llm_model = config.get("llm", {}).get("model_name")
-        llm_temp = config.get("llm", {}).get("temperature", 0.0)
-        self.llm = ChatOllama(model=llm_model, temperature=llm_temp)
+    def __init__(self, llm: Any):
+        self.llm = llm
 
     def rerank(self, query: str, candidates: List[Tuple[Document, float]], top_k: int = 5) -> List[Tuple[Document, float]]:
         if not candidates:
@@ -126,14 +130,26 @@ class Reranker:
         ]
 
         docs_text = []
-        for idx, (doc, score) in enumerate(candidates, start=1):
-            docs_text.append(f"Документ {idx}: id={doc.metadata.get('message_id')} parent={doc.metadata.get('parent_id')} score={score:.3f}\n{doc.page_content}\n")
+        for idx, (doc, score) in enumerate(candidates[:3], start=1):
+            preview = doc.page_content.replace("\n", " ")[:180]
+            docs_text.append(
+                f"Документ {idx}: id={doc.metadata.get('message_id')} parent={doc.metadata.get('parent_id')} score={score:.3f}\n{preview}\n"
+            )
 
         system_prompt = "\n".join(prompt_parts)
         human_prompt = f"Запрос: {query}\n\nКандидаты:\n{''.join(docs_text)}"
+        prompt_text = f"{system_prompt}\n\n{human_prompt}"
 
-        response = self.llm.generate([("system", system_prompt), ("user", human_prompt)])
-        response_text = self._extract_text(response)
+        try:
+            if hasattr(self.llm, "invoke"):
+                response = self.llm.invoke(prompt_text)
+            else:
+                response = self.llm.generate([prompt_text])
+            response_text = self._extract_text(response)
+        except Exception as exc:
+            # Если внешний LLM недоступен — делаем безопасный fallback
+            print(f"Warning: reranker LLM error, falling back to score-only ordering: {exc}")
+            return sorted(candidates, key=lambda pair: pair[1], reverse=True)[:top_k]
         ranked_ids = self._parse_reranker_response(response_text)
 
         id_map = {self._get_doc_id(doc): (doc, score) for doc, score in candidates}
@@ -152,6 +168,8 @@ class Reranker:
         if hasattr(response, "generations"):
             first = response.generations[0][0]
             return getattr(first, "text", "")
+        if isinstance(response, str):
+            return response
         if isinstance(response, list) and response:
             first = response[0]
             return getattr(first, "text", "") or getattr(first, "generation", "") or str(first)

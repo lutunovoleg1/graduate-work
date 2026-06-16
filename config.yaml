@@ -7,11 +7,11 @@ ingestion:
   max_atomic_length: 500
 
 embedding_model:
-  provider: "huggingface" # Варианты: huggingface, ollama
-  model_name: "sentence-transformers/all-MiniLM-L6-v2" # Быстрая модель для тестов
+  provider: "ollama" # Варианты: huggingface, ollama
+  model_name: "bge-m3"
 
 vector_store:
-  type: "pgvector" # Сменяйте на: faiss, chroma, pgvector
+  type: "faiss" # Сменяйте на: faiss, chroma, pgvector, qdrant, turbovec
   persist_directory: "./data/chroma_db"
   postgres:
     host: "localhost"
@@ -20,6 +20,19 @@ vector_store:
     password: "mysecretpassword"
     dbname: "telegram_rag"
     collection_name: "telegram_chunks"
+  qdrant:
+    host: "localhost"
+    port: 6333
+    collection_name: "telegram_chunks"
+
+secrets_file: "secrets.yaml"
+
+telegram:
+  api_id: null
+  api_hash: null
+  session_name: "telegram_session"
+  channel_username: "moving_to_ds"
+  limit: 200
 
 retrieval:
   top_k_lexical: 5
@@ -36,5 +49,6 @@ retrieval:
 
 llm:
   provider: "ollama"
-  model_name: "qwen2.5:3b" # Наш фаворит для CPU
-  temperature: 0.1
+  model_name: "qwen2.5:3b"
+  temperature: 0.2
+  max_new_tokens: 180

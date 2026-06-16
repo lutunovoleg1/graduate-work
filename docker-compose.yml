@@ -1,0 +1,116 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: telegram_rag_postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mysecretpassword}
+      POSTGRES_DB: telegram_rag
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-db.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - telegram_rag_net
+
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: telegram_rag_pgadmin
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@example.com
+      PGADMIN_DEFAULT_PASSWORD: admin
+    ports:
+      - "5050:80"
+    depends_on:
+      - postgres
+    networks:
+      - telegram_rag_net
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: telegram_rag_qdrant
+    environment:
+      QDRANT__SERVICE__HTTP_PORT: 6333
+      QDRANT__LOG_LEVEL: info
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant_storage:/qdrant/storage
+    networks:
+      - telegram_rag_net
+
+  app_base: &app_base
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mysecretpassword}
+      POSTGRES_DB: telegram_rag
+      HUGGINGFACEHUB_API_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      - .:/app
+    working_dir: /app
+    networks:
+      - telegram_rag_net
+
+  app:
+    <<: *app_base
+    container_name: telegram_rag_app
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["python", "app.py", "--source", "mock"]
+
+  app-faiss:
+    <<: *app_base
+    container_name: telegram_rag_app_faiss
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["python", "app.py", "--vector-store", "faiss", "--source", "mock"]
+
+  app-chroma:
+    <<: *app_base
+    container_name: telegram_rag_app_chroma
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["python", "app.py", "--vector-store", "chroma", "--source", "mock"]
+
+  app-qdrant:
+    <<: *app_base
+    container_name: telegram_rag_app_qdrant
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+    command: ["python", "app.py", "--vector-store", "qdrant", "--source", "mock"]
+
+  app-turbovec:
+    <<: *app_base
+    container_name: telegram_rag_app_turbovec
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["python", "app.py", "--vector-store", "turbovec", "--source", "mock"]
+
+volumes:
+  postgres_data:
+    driver: local
+  qdrant_storage:
+    driver: local
+
+networks:
+  telegram_rag_net:
+    driver: bridge
